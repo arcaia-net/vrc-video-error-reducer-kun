@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -17,9 +18,16 @@ namespace VrcVideoErrorReducerKun
         public static async Task<PowerShellResult> RunAsync(string script)
         {
             string encodedCommand = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            // This app runs elevated and may sit in a user-writable folder
+            // (e.g. Downloads). A bare "powershell.exe" is resolved against the
+            // application directory first, so a planted binary there would run
+            // with admin rights. Always use the System32 copy.
+            string powerShellPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.System),
+                "WindowsPowerShell", "v1.0", "powershell.exe");
             var startInfo = new ProcessStartInfo
             {
-                FileName = "powershell.exe",
+                FileName = powerShellPath,
                 Arguments = "-NoProfile -NonInteractive -EncodedCommand " + encodedCommand,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,

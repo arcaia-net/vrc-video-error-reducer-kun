@@ -5,8 +5,6 @@ namespace VrcVideoErrorReducerKun
 {
     public static class PathResolver
     {
-        private const string UserProfileVariable = "%USERPROFILE%";
-
         public static string ResolveDefaultYtDlpPath()
         {
             string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -15,21 +13,13 @@ namespace VrcVideoErrorReducerKun
 
         public static string ResolveFirewallProgramPath(string targetPath)
         {
-            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            if (string.IsNullOrWhiteSpace(userProfile) || string.IsNullOrWhiteSpace(targetPath))
-            {
-                return targetPath;
-            }
-
-            string normalizedProfile = userProfile.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            string normalizedTarget = Path.GetFullPath(targetPath);
-
-            if (!normalizedTarget.StartsWith(normalizedProfile + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            {
-                return targetPath;
-            }
-
-            return UserProfileVariable + normalizedTarget.Substring(normalizedProfile.Length);
+            // New-NetFirewallRule's -Program matching is evaluated by the Base
+            // Filtering Engine service (LocalSystem/NetworkService), which does not
+            // share the logged-in user's environment. A "%USERPROFILE%\..." token
+            // therefore never expands to the real per-user path there, so the rule
+            // is created successfully but silently never matches the running
+            // process. Always use the fully resolved literal path instead.
+            return string.IsNullOrWhiteSpace(targetPath) ? targetPath : Path.GetFullPath(targetPath);
         }
     }
 }

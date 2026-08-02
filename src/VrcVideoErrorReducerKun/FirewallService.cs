@@ -154,7 +154,7 @@ namespace VrcVideoErrorReducerKun
             script.AppendLine("  } else {");
             script.AppendLine("    $kind = 'Incomplete'");
             script.AppendLine("    $displayText = '不完全な設定'");
-            script.AppendLine("    $message = 'ファイアウォール設定の一部が期待値と異なります。'");
+            script.AppendLine("    $message = '設定内容が古い可能性があります。再度「設定を有効にする」を押してください。'");
             script.AppendLine("  }");
             script.AppendLine("}");
             script.AppendLine("[pscustomobject]@{");
