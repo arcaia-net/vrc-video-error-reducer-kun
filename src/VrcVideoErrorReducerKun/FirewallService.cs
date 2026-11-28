@@ -16,35 +16,35 @@ namespace VrcVideoErrorReducerKun
 
         public async Task<FirewallStatus> GetStatusAsync(string targetPath)
         {
-            string firewallProgramPath = PathResolver.ResolveFirewallProgramPath(targetPath);
-            PowerShellResult result = await PowerShellRunner.RunAsync(BuildStatusScript(targetPath, firewallProgramPath));
-            if (result.ExitCode != 0)
-            {
-                return new FirewallStatus
-                {
-                    Kind = FirewallStatusKind.Error,
-                    DisplayText = "エラー",
-                    Message = "ファイアウォール設定の確認に失敗しました。",
-                    TargetPath = targetPath,
-                    Details = CombineOutput(result)
-                };
-            }
-
+            PowerShellResult result = null;
             try
             {
+                string firewallProgramPath = PathResolver.ResolveFirewallProgramPath(targetPath);
+                result = await PowerShellRunner.RunAsync(BuildStatusScript(targetPath, firewallProgramPath));
+                if (result.ExitCode != 0)
+                {
+                    return StatusError(targetPath, CombineOutput(result));
+                }
+
                 return ParseStatus(result.StandardOutput, targetPath);
             }
             catch (Exception ex)
             {
-                return new FirewallStatus
-                {
-                    Kind = FirewallStatusKind.Error,
-                    DisplayText = "エラー",
-                    Message = "ファイアウォール設定の確認結果を読み取れませんでした。",
-                    TargetPath = targetPath,
-                    Details = ex.Message + Environment.NewLine + result.StandardOutput
-                };
+                string details = result == null ? ex.Message : ex.Message + Environment.NewLine + CombineOutput(result);
+                return StatusError(targetPath, details);
             }
+        }
+
+        private static FirewallStatus StatusError(string targetPath, string details)
+        {
+            return new FirewallStatus
+            {
+                Kind = FirewallStatusKind.Error,
+                DisplayText = "ファイアウォール設定を確認できませんでした",
+                Message = "詳細は実行ログを確認してください。",
+                TargetPath = targetPath,
+                Details = details
+            };
         }
 
         public async Task EnableAsync(string targetPath)
@@ -112,93 +112,144 @@ namespace VrcVideoErrorReducerKun
         private static string BuildStatusScript(string targetPath, string firewallProgramPath)
         {
             var script = new StringBuilder();
-            AppendPreamble(script);
             AppendConstants(script, targetPath, firewallProgramPath);
-            AppendFunctions(script);
-            script.AppendLine("$componentExists = Test-Path -LiteralPath $TargetPath -PathType Leaf");
-            script.AppendLine("$managedRules = @(Get-ManagedRules)");
-            script.AppendLine("$kind = 'NotConfigured'");
-            script.AppendLine("$displayText = '未設定'");
-            script.AppendLine("$message = 'ファイアウォール設定はまだ追加されていません。'");
-            script.AppendLine("$details = @()");
-            script.AppendLine("$canDisable = $managedRules.Count -gt 0");
-            script.AppendLine("if (-not $componentExists) {");
-            script.AppendLine("  $kind = 'ComponentMissing'");
-            script.AppendLine("  $displayText = 'コンポーネント未検出'");
-            script.AppendLine("  $message = 'VRChatの動画再生に必要なコンポーネントが見つかりません。VRChatを一度起動してから、もう一度このアプリを実行してください。'");
-            script.AppendLine("  $details += ('yt-dlp.exe が見つかりませんでした（検索パス: ' + $TargetPath + '）')");
-            script.AppendLine("} elseif ($managedRules.Count -gt 0) {");
-            script.AppendLine("  $rule = $managedRules[0]");
-            script.AppendLine("  $appFilter = $rule | Get-NetFirewallApplicationFilter");
-            script.AppendLine("  $addressFilter = $rule | Get-NetFirewallAddressFilter");
-            script.AppendLine("  $portFilter = $rule | Get-NetFirewallPortFilter");
-            script.AppendLine("  $remoteAddresses = @($addressFilter.RemoteAddress)");
-            script.AppendLine("  $expectedDescription = Get-ExpectedDescription");
-            script.AppendLine("  $checks = [ordered]@{");
-            script.AppendLine("    Name = ($rule.Name -eq $RuleName)");
-            script.AppendLine("    DisplayName = ($rule.DisplayName -eq $DisplayName)");
-            script.AppendLine("    Group = ($rule.Group -eq $GroupName)");
-            script.AppendLine("    Enabled = ($rule.Enabled -eq 'True')");
-            script.AppendLine("    Direction = ($rule.Direction -eq 'Outbound')");
-            script.AppendLine("    Action = ($rule.Action -eq 'Block')");
-            script.AppendLine("    Program = ($appFilter.Program -eq $FirewallProgramPath)");
-            script.AppendLine("    RemoteAddress = (Test-RemoteAddress $remoteAddresses)");
-            script.AppendLine("    Protocol = ($portFilter.Protocol -eq 'Any')");
-            script.AppendLine("    Description = ($rule.Description -eq $expectedDescription)");
-            script.AppendLine("  }");
-            script.AppendLine("  foreach ($key in $checks.Keys) { if (-not $checks[$key]) { $details += ($key + ' が期待値と一致しません。') } }");
-            script.AppendLine("  if (@($checks.GetEnumerator() | Where-Object { -not $_.Value }).Count -eq 0) {");
-            script.AppendLine("    $kind = 'Configured'");
-            script.AppendLine("    $displayText = '設定済み'");
-            script.AppendLine("    $message = 'IPv6ブロック設定が有効です。'");
-            script.AppendLine("  } else {");
-            script.AppendLine("    $kind = 'Incomplete'");
-            script.AppendLine("    $displayText = '不完全な設定'");
-            script.AppendLine("    $message = '設定内容が古い可能性があります。再度「設定を有効にする」を押してください。'");
-            script.AppendLine("  }");
-            script.AppendLine("}");
-            script.AppendLine("[pscustomobject]@{");
-            script.AppendLine("  Kind = $kind");
-            script.AppendLine("  DisplayText = $displayText");
-            script.AppendLine("  Message = $message");
-            script.AppendLine("  ComponentExists = [bool]$componentExists");
-            script.AppendLine("  ManagedRuleExists = [bool]($managedRules.Count -gt 0)");
-            script.AppendLine("  CanEnable = [bool]$componentExists");
-            script.AppendLine("  CanDisable = [bool]$canDisable");
-            script.AppendLine("  Details = [string]::Join([Environment]::NewLine, $details)");
-            script.AppendLine("} | ConvertTo-Json -Compress");
+            AppendRuleLookup(script);
+            script.AppendLine(@"
+function Get-RuleMismatches($rule, $store) {
+  $appFilter = $rule | Get-NetFirewallApplicationFilter
+  $addressFilter = $rule | Get-NetFirewallAddressFilter
+  $portFilter = $rule | Get-NetFirewallPortFilter
+  $profiles = ([string]$rule.Profile) -split '\s*,\s*'
+  $missingProfiles = @($ExpectedProfiles | Where-Object { $_ -notin $profiles })
+  $remoteAddresses = @($addressFilter.RemoteAddress)
+  $checks = [ordered]@{
+    Enabled = ($rule.Enabled -eq 'True')
+    Direction = ($rule.Direction -eq 'Outbound')
+    Action = ($rule.Action -eq 'Block')
+    Profile = ($profiles -contains 'Any' -or $missingProfiles.Count -eq 0)
+    Program = ($appFilter.Program -eq $FirewallProgramPath)
+    LocalAddress = ($addressFilter.LocalAddress -join ',' -eq 'Any')
+    RemoteAddress = ($remoteAddresses.Count -eq $IPv6Ranges.Count -and
+      @(Compare-Object -ReferenceObject $IPv6Ranges -DifferenceObject $remoteAddresses).Count -eq 0)
+    Protocol = ($portFilter.Protocol -eq 'Any')
+  }
+  foreach ($key in $checks.Keys) {
+    if (-not $checks[$key]) { $store + ' の ' + $key + ' が期待値と一致しません。' }
+  }
+}
+
+function Get-ActivePolicyMismatches {
+  $activeRules = @(Get-ManagedRules ActiveStore | Where-Object {
+    $_.PolicyStoreSourceType -eq 'Local' -and $_.PolicyStoreSource -eq 'PersistentStore'
+  })
+  if ($activeRules.Count -ne 1) {
+    'ActiveStore でローカルルールの適用を確認できませんでした。'
+    return
+  }
+
+  $activeRule = $activeRules[0]
+  Get-RuleMismatches $activeRule 'ActiveStore'
+  # CIM reports Full (1) and may also report InactiveProfile (5) for an unused profile.
+  $enforcement = @($activeRule.CimInstanceProperties['EnforcementStatus'].Value)
+  if ($activeRule.PrimaryStatus -ne 'OK' -or 1 -notin $enforcement -or
+      @($enforcement | Where-Object { $_ -notin 1, 5 }).Count -gt 0) {
+    'ActiveStore の適用状態: ' + $activeRule.PrimaryStatus + ' / ' + ($activeRule.EnforcementStatus -join ', ')
+  }
+
+  $currentProfiles = @(Get-NetConnectionProfile | ForEach-Object {
+    if ($_.NetworkCategory -eq 'DomainAuthenticated') { 'Domain' } else { [string]$_.NetworkCategory }
+  } | Sort-Object -Unique)
+  if ($currentProfiles.Count -eq 0) {
+    '接続中のネットワークプロファイルが見つかりませんでした。'
+    return
+  }
+
+  $firewallProfiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore -Name $currentProfiles)
+  foreach ($profileName in $currentProfiles) {
+    $profile = $firewallProfiles | Where-Object { $_.Name -eq $profileName }
+    if ($profile.Enabled -ne 'True' -or $profile.AllowLocalFirewallRules -eq 'False') {
+      $profileName + ' プロファイルではローカルのファイアウォールルールが適用されません。'
+    }
+  }
+}
+
+$componentExists = Test-Path -LiteralPath $TargetPath -PathType Leaf
+$managedRules = @(Get-ManagedRules PersistentStore)
+$canDisable = $managedRules.Count -gt 0
+$details = @()
+$kind = 'NotConfigured'
+$displayText = '未設定'
+$message = 'ファイアウォール設定はまだ追加されていません。'
+if (-not $componentExists) {
+  $kind = 'ComponentMissing'
+  $displayText = 'コンポーネント未検出'
+  $message = 'VRChatの動画再生に必要なコンポーネントが見つかりません。VRChatを一度起動してから、もう一度このアプリを実行してください。'
+  $details += ('yt-dlp.exe が見つかりませんでした（検索パス: ' + $TargetPath + '）')
+} elseif ($canDisable) {
+  $details += @(Get-RuleMismatches $managedRules[0] 'PersistentStore')
+  $details += @(Get-ActivePolicyMismatches)
+  if ($details.Count -eq 0) {
+    $kind = 'Configured'
+    $displayText = '設定済み'
+    $message = 'IPv6ブロック設定が有効です。'
+  } else {
+    $kind = 'Incomplete'
+    $displayText = '不完全な設定'
+    $message = 'ルールの設定内容または現在のネットワークでの適用状態を確認してください。'
+  }
+}
+[pscustomobject]@{
+  Kind = $kind
+  DisplayText = $displayText
+  Message = $message
+  ComponentExists = [bool]$componentExists
+  ManagedRuleExists = $canDisable
+  CanEnable = [bool]$componentExists
+  CanDisable = $canDisable
+  Details = $details -join [Environment]::NewLine
+} | ConvertTo-Json -Compress");
             return script.ToString();
         }
 
         private static string BuildEnableScript(string targetPath, string firewallProgramPath)
         {
             var script = new StringBuilder();
-            AppendPreamble(script);
             AppendConstants(script, targetPath, firewallProgramPath);
-            AppendFunctions(script);
-            script.AppendLine("if (-not (Test-Path -LiteralPath $TargetPath -PathType Leaf)) { throw ('対象ファイルが見つかりません: ' + $TargetPath) }");
-            script.AppendLine("$rules = @(Get-ManagedRules)");
-            script.AppendLine("foreach ($rule in $rules) { $rule | Remove-NetFirewallRule -ErrorAction Stop }");
-            script.AppendLine("New-NetFirewallRule -Name $RuleName -DisplayName $DisplayName -Group $GroupName -Description (Get-ExpectedDescription) -Direction Outbound -Program $FirewallProgramPath -RemoteAddress @('::/1','8000::/1') -Action Block -Enabled True -Profile Domain,Private,Public -Protocol Any -ErrorAction Stop | Out-Null");
+            AppendRuleLookup(script);
+            script.AppendLine(@"
+if (-not (Test-Path -LiteralPath $TargetPath -PathType Leaf)) {
+  throw ('対象ファイルが見つかりません: ' + $TargetPath)
+}
+$ruleSettings = @{
+  PolicyStore = 'PersistentStore'
+  Name = $RuleName
+  Description = ""Blocks outbound IPv6 traffic for the yt-dlp.exe bundled with VRChat.`nTarget: $FirewallProgramPath`nManaged by VRC Video Error Reducer Kun.""
+  Direction = 'Outbound'
+  Program = $FirewallProgramPath
+  LocalAddress = 'Any'
+  RemoteAddress = $IPv6Ranges
+  Action = 'Block'
+  Enabled = 'True'
+  Profile = ($ExpectedProfiles -join ',')
+  Protocol = 'Any'
+}
+
+if (@(Get-ManagedRules PersistentStore).Count -eq 0) {
+  New-NetFirewallRule @ruleSettings -DisplayName $DisplayName -Group $GroupName | Out-Null
+} else {
+  # Set-NetFirewallRule sends these changes as one CIM ModifyInstance operation.
+  Set-NetFirewallRule @ruleSettings -NewDisplayName $DisplayName
+}");
             return script.ToString();
         }
 
         private static string BuildDisableScript()
         {
             var script = new StringBuilder();
-            AppendPreamble(script);
-            AppendConstants(script, string.Empty, string.Empty);
-            AppendFunctions(script);
-            script.AppendLine("$rules = @(Get-ManagedRules)");
-            script.AppendLine("foreach ($rule in $rules) { $rule | Remove-NetFirewallRule -ErrorAction Stop }");
+            script.AppendLine("$RuleName = " + PsQuote(RuleName));
+            AppendRuleLookup(script);
+            script.AppendLine("Get-ManagedRules PersistentStore | Remove-NetFirewallRule");
             return script.ToString();
-        }
-
-        private static void AppendPreamble(StringBuilder script)
-        {
-            script.AppendLine("$ErrorActionPreference = 'Stop'");
-            script.AppendLine("[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding -ArgumentList $false");
-            script.AppendLine("$OutputEncoding = [Console]::OutputEncoding");
         }
 
         private static void AppendConstants(StringBuilder script, string targetPath, string firewallProgramPath)
@@ -208,22 +259,23 @@ namespace VrcVideoErrorReducerKun
             script.AppendLine("$GroupName = " + PsQuote(GroupName));
             script.AppendLine("$TargetPath = " + PsQuote(targetPath));
             script.AppendLine("$FirewallProgramPath = " + PsQuote(firewallProgramPath));
+            script.AppendLine("$IPv6Ranges = @('::/1', '8000::/1')");
+            script.AppendLine("$ExpectedProfiles = @('Domain', 'Private', 'Public')");
         }
 
-        private static void AppendFunctions(StringBuilder script)
+        private static void AppendRuleLookup(StringBuilder script)
         {
-            script.AppendLine("function Get-ExpectedDescription {");
-            script.AppendLine("  \"Blocks outbound IPv6 traffic for the yt-dlp.exe bundled with VRChat.`nTarget: $FirewallProgramPath`nManaged by VRC Video Error Reducer Kun.\"");
-            script.AppendLine("}");
-            script.AppendLine("function Get-ManagedRules {");
-            script.AppendLine("  @(Get-NetFirewallRule -Name $RuleName -ErrorAction SilentlyContinue)");
-            script.AppendLine("}");
-            script.AppendLine("function Test-RemoteAddress($actual) {");
-            script.AppendLine("  $expected = @('::/1','8000::/1')");
-            script.AppendLine("  $actualValues = @($actual | ForEach-Object { [string]$_ })");
-            script.AppendLine("  if ($actualValues.Count -ne $expected.Count) { return $false }");
-            script.AppendLine("  return @(Compare-Object -ReferenceObject $expected -DifferenceObject $actualValues).Count -eq 0");
-            script.AppendLine("}");
+            script.AppendLine(@"
+function Get-ManagedRules($store) {
+  try {
+    Get-NetFirewallRule -Name $RuleName -PolicyStore $store -TracePolicyStore:($store -eq 'ActiveStore') -ErrorAction Stop
+  } catch {
+    if ($_.CategoryInfo.Category -ne 'ObjectNotFound' -or
+        $_.FullyQualifiedErrorId -ne 'CmdletizationQuery_NotFound_InstanceID,Get-NetFirewallRule') {
+      throw
+    }
+  }
+}");
         }
 
         private static string PsQuote(string value)

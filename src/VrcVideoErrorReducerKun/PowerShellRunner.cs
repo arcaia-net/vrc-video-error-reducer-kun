@@ -17,7 +17,22 @@ namespace VrcVideoErrorReducerKun
     {
         public static async Task<PowerShellResult> RunAsync(string script)
         {
-            string encodedCommand = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            string command = @"$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+try {
+" + script + @"
+} catch {
+  # Write UTF-8 directly so Windows PowerShell does not serialize errors as CLIXML.
+  $writer = [IO.StreamWriter]::new([Console]::OpenStandardError(), [Console]::OutputEncoding)
+  $writer.WriteLine($_.Exception.Message)
+  $writer.WriteLine($_.FullyQualifiedErrorId)
+  $writer.WriteLine($_.ScriptStackTrace)
+  $writer.Flush()
+  exit 1
+}";
+            string encodedCommand = Convert.ToBase64String(Encoding.Unicode.GetBytes(command));
             // This app runs elevated and may sit in a user-writable folder
             // (e.g. Downloads). A bare "powershell.exe" is resolved against the
             // application directory first, so a planted binary there would run
@@ -28,7 +43,7 @@ namespace VrcVideoErrorReducerKun
             var startInfo = new ProcessStartInfo
             {
                 FileName = powerShellPath,
-                Arguments = "-NoProfile -NonInteractive -EncodedCommand " + encodedCommand,
+                Arguments = "-NoProfile -NonInteractive -OutputFormat Text -EncodedCommand " + encodedCommand,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
